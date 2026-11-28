@@ -363,13 +363,13 @@ overflow-wrap:anywhere;
 <div class="card">
 <h2><i class="fa-solid fa-money-bill-transfer"></i> Demande de retrait</h2>
 <div class="status warning">
-Conditions de retrait : VIP1 (P1) actif obligatoire. Minimum 5 000 FC. Frais de retrait : 8 %. Retraits du lundi au samedi, de 09h00 à 17h00, heure de Kinshasa. Dimanche fermé.
+Conditions de retrait : avoir n'importe quel VIP actif (P1 à P8). Minimum 5 000 FC. Un seul retrait par jour. Retraits tous les jours, de 08h00 à 17h00, heure de Kinshasa. Frais de retrait : 8 %. Délai indicatif de traitement : 5 minutes à 12 heures après l'envoi de la demande.
 </div>
 <div class="saved-account" id="withdrawSavedAccount">Chargement de votre compte Mobile Money...</div>
-<p id="withdrawRules">Minimum : 5 000 FC. Frais : 8 %. VIP1 actif obligatoire.</p>
+<p id="withdrawRules">Minimum : 5 000 FC. Un retrait par jour. VIP actif obligatoire. Tous les jours de 08h00 à 17h00. Frais : 8 %.</p>
 <input id="withdrawAmount" type="number" min="5000" step="1" placeholder="Montant en FC" oninput="updateWithdrawalPreview()">
 <div id="withdrawFeePreview" class="status hidden"></div>
-<button class="red" style="width:100%" onclick="submitWithdrawal()">Envoyer ma demande</button>
+<button id="submitWithdrawalButton" class="red" style="width:100%" onclick="submitWithdrawal()">Envoyer ma demande</button>
 <div id="withdrawMessage" class="status hidden"></div>
 </div>
 </section>
@@ -662,6 +662,7 @@ Conditions de retrait : VIP1 (P1) actif obligatoire. Minimum 5 000 FC. Frais de 
 <div id="admin-withdrawals" class="admin-panel hidden">
 <div class="card">
 <h2>Demandes de retrait</h2>
+<p class="small">Délai de traitement prévu : entre 5 minutes et 12 heures après l'envoi de la demande.</p>
 <button class="gold" onclick="loadAdminWithdrawals()">Actualiser</button>
 <div id="adminWithdrawalsList"></div>
 </div>
@@ -818,7 +819,7 @@ Conditions de retrait : VIP1 (P1) actif obligatoire. Minimum 5 000 FC. Frais de 
 <input id="settingWithdrawFee" type="number" value="8">
 <label>Retrait minimum FC</label>
 <input id="settingWithdrawMin" type="number" value="5000">
-<p class="small">Règles actuelles : VIP1 (P1) actif obligatoire. Retraits du lundi au samedi, de 09h00 à 17h00, heure de Kinshasa. Dimanche fermé. Frais : 8 %. Minimum : 5 000 FC.</p>
+<p class="small">Règles actuelles : n'importe quel VIP actif obligatoire. Un seul retrait par jour. Retraits tous les jours, de 08h00 à 17h00, heure de Kinshasa. Délai de traitement prévu : 5 minutes à 12 heures. Frais : 8 %. Minimum : 5 000 FC.</p>
 <button class="green" style="width:100%" onclick="saveGlobalSettings()">Publier les paramètres pour tous les membres</button>
 <div id="settingsMessage" class="status hidden"></div>
 </div>
@@ -880,10 +881,12 @@ const $=id=>document.getElementById(id);
 const WITHDRAWAL_POLICY={
 minimum:5000,
 feePercent:8,
-requiredVipCode:"P1",
-openingHour:9,
+openingHour:8,
 closingHour:17,
-timezone:"Africa/Kinshasa"
+timezone:"Africa/Kinshasa",
+maxRequestsPerDay:1,
+minimumProcessingMinutes:5,
+maximumProcessingHours:12
 };
 
 let currentUser=null,isAdmin=false,allMembers=[],allVIP=[],selectedVIP=null;
@@ -892,6 +895,7 @@ let teamCache=[],teamFilter="all",slideIndex=0,slideTimer=null;
 let activeRefreshTimer=null;
 let savedPayout=null;
 let welcomeConfirmed=false;
+let withdrawalSubmitting=false;
 
 let settings={
  airtel:"973087965",airtelName:"BASHANGWA",
@@ -1877,13 +1881,14 @@ if(progressBar)progressBar.style.width=progress+"%";
 
 /* RETRAITS */
 
-/* Vérifie le jour et l'heure de Kinshasa.
-   Lundi au samedi : 09h00 inclus à 17h00 exclu.
-   Dimanche : fermé. */
+/* Heure et date locales de Kinshasa. */
 function getKinshasaDateTime(){
 const parts=new Intl.DateTimeFormat("en-US",{
 timeZone:WITHDRAWAL_POLICY.timezone,
 weekday:"short",
+year:"numeric",
+month:"2-digit",
+day:"2-digit",
 hour:"2-digit",
 minute:"2-digit",
 hourCycle:"h23"
@@ -1894,40 +1899,75 @@ parts.forEach(p=>values[p.type]=p.value);
 
 return{
 weekday:values.weekday,
+year:Number(values.year),
+month:Number(values.month),
+day:Number(values.day),
 hour:Number(values.hour),
 minute:Number(values.minute),
 minutes:Number(values.hour)*60+Number(values.minute)
 };
 }
 
+/* Retraits autorisés tous les jours de 08h00 inclus à 17h00 exclu. */
 function isWithdrawalTime(){
 const local=getKinshasaDateTime();
-const isSunday=local.weekday==="Sun";
 const opening=WITHDRAWAL_POLICY.openingHour*60;
 const closing=WITHDRAWAL_POLICY.closingHour*60;
-
-return !isSunday&&local.minutes>=opening&&local.minutes<closing;
+return local.minutes>=opening&&local.minutes<closing;
 }
 
 function getWithdrawalTimeMessage(){
 const local=getKinshasaDateTime();
-
-if(local.weekday==="Sun"){
-return "Les retraits sont fermés le dimanche. Revenez du lundi au samedi, de 09h00 à 17h00, heure de Kinshasa.";
-}
-
 const opening=WITHDRAWAL_POLICY.openingHour*60;
 const closing=WITHDRAWAL_POLICY.closingHour*60;
 
 if(local.minutes<opening||local.minutes>=closing){
-return "Les retraits sont disponibles du lundi au samedi, de 09h00 à 17h00, heure de Kinshasa.";
+return "Les retraits sont disponibles tous les jours, de 08h00 à 17h00, heure de Kinshasa. Veuillez revenir pendant les heures autorisées.";
 }
 
 return "";
 }
 
-/* Vérifie que le membre possède bien un VIP1 (P1) actif et non expiré. */
-async function hasActiveVIP1(){
+/*
+ * Début et fin de la journée civile à Kinshasa, convertis en UTC.
+ * Kinshasa utilise UTC+2.
+ */
+function getKinshasaDayRangeUTC(){
+const local=getKinshasaDateTime();
+const startUTC=Date.UTC(local.year,local.month-1,local.day,-2,0,0,0);
+const endUTC=startUTC+(24*60*60*1000);
+
+return{
+start:new Date(startUTC).toISOString(),
+end:new Date(endUTC).toISOString()
+};
+}
+
+/*
+ * Contrôle qu'une demande de retrait n'a pas déjà été créée aujourd'hui.
+ * Toute demande de la journée compte, même si elle est encore en attente
+ * ou a été rejetée. Cela évite plusieurs demandes quotidiennes côté interface.
+ */
+async function hasWithdrawalRequestToday(){
+if(!currentUser)throw new Error("Connectez-vous pour continuer.");
+
+const range=getKinshasaDayRangeUTC();
+
+const {data,error}=await db.from("ps_withdrawal_requests")
+.select("id,created_at,status")
+.eq("user_id",currentUser.id)
+.gte("created_at",range.start)
+.lt("created_at",range.end)
+.order("created_at",{ascending:false})
+.limit(1);
+
+if(error)throw error;
+
+return Array.isArray(data)&&data.length>0;
+}
+
+/* Vérifie que le membre possède au moins un VIP actif et non expiré. */
+async function hasAnyActiveVIP(){
 if(!currentUser)throw new Error("Connectez-vous pour continuer.");
 
 const {data:activations,error}=await db.from("ps_vip_activations")
@@ -1938,12 +1978,15 @@ const {data:activations,error}=await db.from("ps_vip_activations")
 if(error)throw error;
 
 const now=Date.now();
+
 const validActivations=(activations||[]).filter(a=>
-(!a.expires_at||new Date(a.expires_at).getTime()>now)&&a.vip_product_id
+(!a.expires_at||new Date(a.expires_at).getTime()>now)&&
+!!a.vip_product_id
 );
 
 if(!validActivations.length)return false;
 
+/* Vérifie aussi que l'activation correspond à un produit VIP existant. */
 const productIds=[...new Set(validActivations.map(a=>a.vip_product_id))];
 
 const {data:products,error:productError}=await db.from("power_station_vip_products")
@@ -1952,16 +1995,9 @@ const {data:products,error:productError}=await db.from("power_station_vip_produc
 
 if(productError)throw productError;
 
-const vip1Ids=new Set(
-(products||[])
-.filter(p=>{
-const code=String(p.code||"").toUpperCase().replace(/\s+/g,"");
-return code==="P1"||code==="VIP1";
-})
-.map(p=>String(p.id))
-);
+const validProductIds=new Set((products||[]).map(p=>String(p.id)));
 
-return validActivations.some(a=>vip1Ids.has(String(a.vip_product_id)));
+return validActivations.some(a=>validProductIds.has(String(a.vip_product_id)));
 }
 
 /* Affiche les frais de 8 % et le montant net estimé. */
@@ -1978,7 +2014,7 @@ box.textContent="";
 return;
 }
 
-const fee=Math.round(amount*WITHDRAWAL_POLICY.feePercent)/100;
+const fee=Math.round((amount*WITHDRAWAL_POLICY.feePercent)/100);
 const net=amount-fee;
 
 box.classList.remove("hidden");
@@ -1987,6 +2023,7 @@ box.innerHTML=`
 <br>Montant demandé : ${money(amount)}
 <br>Frais de retrait (${WITHDRAWAL_POLICY.feePercent} %) : ${money(fee)}
 <br><strong>Montant net à recevoir : ${money(net)}</strong>
+<br><small>Délai indicatif de traitement : 5 minutes à 12 heures.</small>
 `;
 }
 
@@ -2007,69 +2044,108 @@ $("walletSummary").innerHTML=`
 }
 
 async function submitWithdrawal(){
+if(withdrawalSubmitting)return;
+
 await checkSession();
 
 if(!currentUser)return showPage("auth");
 
-/* Contrôle des jours et heures selon Kinshasa */
+/* Contrôle des jours et heures selon Kinshasa : tous les jours, 08h00–17h00. */
 const timeMessage=getWithdrawalTimeMessage();
 if(timeMessage)return message("withdrawMessage",timeMessage,"error");
 
-/* Contrôle du compte Mobile Money */
-if(!savedPayout)await loadSavedPayout(false);
-if(!savedPayout)return message("withdrawMessage","Vous devez d'abord enregistrer votre compte Mobile Money dans la rubrique MOI.","error");
-
-/* Contrôle obligatoire du VIP1 / P1 actif */
-let activeVIP1=false;
-try{
-activeVIP1=await hasActiveVIP1();
-}catch(e){
-return message("withdrawMessage","Vérification du VIP1 impossible : "+e.message,"error");
-}
-
-if(!activeVIP1){
-return message("withdrawMessage","Vous devez avoir un VIP1 (P1) actif et non expiré pour effectuer un retrait.","error");
-}
-
-/* Contrôle du montant */
+/* Contrôle du montant minimum. */
 const amount=Number($("withdrawAmount").value);
 
 if(!Number.isFinite(amount)||!Number.isInteger(amount)||amount<WITHDRAWAL_POLICY.minimum){
 return message("withdrawMessage","Le montant minimum de retrait est de "+money(WITHDRAWAL_POLICY.minimum)+".","error");
 }
 
-/* Contrôle du compte de paiement */
+/* Contrôle du compte Mobile Money. */
+if(!savedPayout)await loadSavedPayout(false);
+if(!savedPayout)return message("withdrawMessage","Vous devez d'abord enregistrer votre compte Mobile Money dans la rubrique MOI.","error");
+
+/* Contrôle obligatoire : au moins un VIP actif, quel que soit son niveau. */
+let hasVIP=false;
+try{
+hasVIP=await hasAnyActiveVIP();
+}catch(e){
+return message("withdrawMessage","Vérification de votre VIP impossible : "+e.message,"error");
+}
+
+if(!hasVIP){
+return message("withdrawMessage","Vous devez avoir au moins un VIP actif (P1 à P8) pour effectuer un retrait.","error");
+}
+
+/* Contrôle d'un seul retrait par jour. */
+try{
+const alreadyRequested=await hasWithdrawalRequestToday();
+
+if(alreadyRequested){
+return message("withdrawMessage","Vous avez déjà envoyé une demande de retrait aujourd'hui. Un seul retrait est autorisé par jour. Revenez demain.","error");
+}
+}catch(e){
+return message("withdrawMessage","Impossible de vérifier votre limite de retrait quotidienne : "+e.message+". Veuillez réessayer.","error");
+}
+
+/* Contrôle du compte de paiement. */
 if(!savedPayout.account_holder_name||!savedPayout.mobile_money_number||!savedPayout.provider){
 return message("withdrawMessage","Votre compte Mobile Money enregistré est incomplet. Modifiez-le dans MOI.","error");
 }
 
 /*
-  La demande transmet le montant brut à la fonction SQL existante.
-  La fonction ps_submit_withdrawal doit également appliquer côté serveur :
-  - VIP1/P1 actif obligatoire ;
-  - lundi au samedi, 09h00 à 17h00, heure de Kinshasa ;
-  - minimum 5 000 FC ;
-  - frais de 8 %.
-*/
-const {error}=await db.rpc("ps_submit_withdrawal",{p_amount:amount});
+ * IMPORTANT :
+ * Cette vérification dans le navigateur améliore l'expérience utilisateur.
+ * La fonction SQL ps_submit_withdrawal doit appliquer elle-même les mêmes
+ * règles côté serveur : VIP actif, minimum 5 000 FC, 8 % de frais,
+ * tous les jours de 08h00 à 17h00 et une seule demande par jour.
+ * Une contrainte/verrou côté serveur est nécessaire pour empêcher deux
+ * demandes simultanées ou les appels directs à la fonction RPC.
+ *
+ * Le délai de 5 minutes à 12 heures est affiché comme délai de traitement
+ * prévu. Son respect doit être assuré par le processus administratif/SQL.
+ */
 
-if(error)return message("withdrawMessage",error.message,"error");
+const btn=$("submitWithdrawalButton");
+withdrawalSubmitting=true;
+if(btn){
+btn.disabled=true;
+btn.innerHTML='<i class="fa-solid fa-spinner fa-spin"></i> Envoi de la demande...';
+}
 
-const fee=Math.round(amount*WITHDRAWAL_POLICY.feePercent)/100;
+try{
+const {data,error}=await db.rpc("ps_submit_withdrawal",{p_amount:amount});
+
+if(error){
+message("withdrawMessage",error.message,"error");
+return;
+}
+
+const fee=Math.round((amount*WITHDRAWAL_POLICY.feePercent)/100);
 const net=amount-fee;
 
 message(
 "withdrawMessage",
-"Demande de retrait envoyée. Montant demandé : "+money(amount)+
+"Demande de retrait envoyée avec succès. Montant demandé : "+money(amount)+
 ". Frais de 8 % : "+money(fee)+
 ". Montant net prévu : "+money(net)+
-". Votre demande sera examinée par l'administration.",
+". Un seul retrait est autorisé par jour. Délai de traitement prévu : 5 minutes à 12 heures. Votre demande sera examinée par l'administration.",
 "success"
 );
 
 $("withdrawAmount").value="";
 updateWithdrawalPreview();
 await loadWallet();
+
+}catch(error){
+message("withdrawMessage","Erreur lors de l'envoi : "+error.message,"error");
+}finally{
+withdrawalSubmitting=false;
+if(btn){
+btn.disabled=false;
+btn.innerHTML="Envoyer ma demande";
+}
+}
 }
 
 /* HISTORIQUE */
@@ -2114,12 +2190,14 @@ e.innerHTML=`
 <div class="compact-line">Nom : ${escapeHTML(r.account_holder_name||"-")}</div>
 <div class="compact-line">Numéro : ${escapeHTML(r.mobile_money_number||"-")}</div>
 <div class="compact-line">Opérateur : ${escapeHTML(r.provider||"-")}</div>
-<div class="compact-line"><span>Date et heure</span><strong>${formatDateTime(r.created_at)}</strong></div>`;
+<div class="compact-line"><span>Date et heure</span><strong>${formatDateTime(r.created_at)}</strong></div>
+<div class="compact-line"><span>Délai prévu</span><strong>5 min à 12 h</strong></div>`;
 b.append(e);
 });
 if(!data?.length)b.textContent="Aucun retrait.";
 }
 
+/* Historique des bonus et commissions */
 async function loadBonusHistory(){
 const b=$("historyBonuses");
 const {data,error}=await db.from("ps_wallet_transactions").select("*").eq("user_id",currentUser.id).order("created_at",{ascending:false});
@@ -2218,12 +2296,19 @@ loadAdminDeposits();loadAdminDashboard();
 async function loadAdminWithdrawals(){
 if(!await adminReady())return;
 const b=$("adminWithdrawalsList");
+b.textContent="Chargement des demandes...";
 const {data,error}=await db.from("ps_withdrawal_requests").select("*").order("created_at",{ascending:false});
 if(error)return b.textContent=error.message;
 const pm=await getProfileMap([...new Set((data||[]).map(x=>x.user_id))]);
 b.innerHTML="";
 (data||[]).forEach(r=>{
 const p=pm[r.user_id]||{},e=document.createElement("div");e.className="admin-card";
+const createdAt=new Date(r.created_at).getTime();
+const eligibleAt=createdAt+(WITHDRAWAL_POLICY.minimumProcessingMinutes*60*1000);
+const remainingMs=Math.max(0,eligibleAt-Date.now());
+const remainingMinutes=Math.ceil(remainingMs/60000);
+const minimumDelayReady=remainingMs===0;
+
 e.innerHTML=`
 <b>Retrait : ${money(r.amount)}</b>
 <p>Membre : ${escapeHTML(p.full_name||"Membre")}</p>
@@ -2231,16 +2316,29 @@ e.innerHTML=`
 <p>Nom du bénéficiaire : ${escapeHTML(r.account_holder_name||"-")}</p>
 <p>Numéro Mobile Money : ${escapeHTML(r.mobile_money_number||"-")}</p>
 <p>Opérateur : ${escapeHTML(r.provider||"-")}</p>
+<p>Montant demandé : ${money(r.amount)}</p>
+<p>Frais (8 %) : ${money(Math.round(Number(r.amount||0)*0.08))}</p>
 <p>À payer : ${money(r.net_amount)}</p>
 <p>Statut : ${badge(r.status)}</p>
 <p>Date et heure : <strong>${formatDateTime(r.created_at)}</strong></p>
+<p>Délai de traitement prévu : 5 minutes à 12 heures</p>
+<p>${minimumDelayReady?"Délai minimum de 5 minutes atteint.":"Paiement possible dans environ "+remainingMinutes+" minute(s)."}</p>
 ${r.reviewed_at?`<p>Examiné le : ${formatDateTime(r.reviewed_at)}</p>`:""}
 ${r.paid_at?`<p>Payé le : ${formatDateTime(r.paid_at)}</p>`:""}`;
+
 if(["pending","processing"].includes(r.status)){
 const a=document.createElement("div");a.className="actions";
-const ok=document.createElement("button");ok.className="green";ok.textContent="Paiement effectué — confirmer";ok.onclick=()=>confirmWithdrawal(r.id);
-const no=document.createElement("button");no.className="red";no.textContent="Rejeter";no.onclick=()=>rejectWithdrawal(r.id);
-a.append(ok,no);e.append(a);
+const ok=document.createElement("button");
+ok.className="green";
+ok.textContent=minimumDelayReady?"Paiement effectué — confirmer":"Confirmation disponible après 5 min";
+ok.disabled=!minimumDelayReady;
+ok.onclick=()=>confirmWithdrawal(r.id);
+const no=document.createElement("button");
+no.className="red";
+no.textContent="Rejeter";
+no.onclick=()=>rejectWithdrawal(r.id);
+a.append(ok,no);
+e.append(a);
 }
 b.append(e);
 });
@@ -2248,11 +2346,38 @@ if(!data?.length)b.textContent="Aucun retrait.";
 }
 
 async function confirmWithdrawal(id){
-if(!await adminReady()||!confirm("Avez-vous réellement envoyé l'argent au client ?"))return;
-let note=prompt("Référence du paiement :");if(note===null)return;
-const {data,error}=await db.rpc("ps_admin_confirm_withdrawal",{p_withdrawal_id:id,p_admin_note:note});
+if(!await adminReady())return;
+
+const {data:request,error:requestError}=await db.from("ps_withdrawal_requests")
+.select("id,created_at,status")
+.eq("id",id)
+.maybeSingle();
+
+if(requestError)return alert("Impossible de vérifier la demande : "+requestError.message);
+if(!request)return alert("Demande de retrait introuvable.");
+
+const minimumEligibleAt=new Date(request.created_at).getTime()+
+(WITHDRAWAL_POLICY.minimumProcessingMinutes*60*1000);
+
+if(Date.now()<minimumEligibleAt){
+const remaining=Math.ceil((minimumEligibleAt-Date.now())/60000);
+return alert("Le délai minimum de 5 minutes n'est pas encore atteint. Réessayez dans environ "+remaining+" minute(s).");
+}
+
+if(!confirm("Avez-vous réellement envoyé l'argent au client ?"))return;
+
+let note=prompt("Référence du paiement :");
+if(note===null)return;
+
+const {data,error}=await db.rpc("ps_admin_confirm_withdrawal",{
+p_withdrawal_id:id,
+p_admin_note:note
+});
+
 if(error)return alert(error.message);
-alert(data||"Retrait confirmé.");loadAdminWithdrawals();loadAdminDashboard();
+alert(data||"Retrait confirmé.");
+loadAdminWithdrawals();
+loadAdminDashboard();
 }
 
 async function rejectWithdrawal(id){
@@ -2260,7 +2385,8 @@ if(!await adminReady())return;
 let reason=prompt("Motif du rejet :");if(reason===null)return;
 const {data,error}=await db.rpc("ps_admin_reject_withdrawal",{p_withdrawal_id:id,p_reason:reason});
 if(error)return alert(error.message);
-alert(data||"Retrait rejeté.");loadAdminWithdrawals();
+alert(data||"Retrait rejeté.");
+loadAdminWithdrawals();
 }
 
 /* GESTION DES MEMBRES */
@@ -2477,14 +2603,15 @@ renderPaymentNumbers();
 applyCommunityLinks();
 applyAPKLink();
 
-/* Applique toujours les règles de retrait demandées */
+/* Applique toujours les nouvelles règles de retrait demandées. */
 settings.withdrawFee=WITHDRAWAL_POLICY.feePercent;
 settings.withdrawMin=WITHDRAWAL_POLICY.minimum;
 
 $("withdrawRules").textContent=
 "Minimum : "+money(WITHDRAWAL_POLICY.minimum)+
-". Frais : "+WITHDRAWAL_POLICY.feePercent+
-" %. VIP1 (P1) actif obligatoire. Retraits du lundi au samedi, de 09h00 à 17h00. Dimanche fermé.";
+". Un seul retrait par jour. VIP actif obligatoire. Tous les jours de 08h00 à 17h00, heure de Kinshasa. Frais : "+
+WITHDRAWAL_POLICY.feePercent+
+" %. Délai de traitement prévu : 5 minutes à 12 heures.";
 }
 
 /* Remplacement automatique des anciens liens sauvegardés */
@@ -2508,7 +2635,7 @@ settings={...settings,...JSON.parse(localStorage.getItem("power_station_settings
 
 migrateCommunityLinks();
 
-/* Force les nouvelles règles même si l'ancien cache contient 0 % */
+/* Force les nouvelles valeurs, même si l'ancien cache contient d'anciennes règles. */
 settings.withdrawFee=WITHDRAWAL_POLICY.feePercent;
 settings.withdrawMin=WITHDRAWAL_POLICY.minimum;
 
@@ -2524,7 +2651,7 @@ settings={...settings,...data.settings};
 migrateCommunityLinks();
 }
 
-/* Les anciennes valeurs enregistrées ne doivent pas remplacer les nouvelles règles */
+/* Les anciennes valeurs enregistrées ne remplacent pas les règles actuelles. */
 settings.withdrawFee=WITHDRAWAL_POLICY.feePercent;
 settings.withdrawMin=WITHDRAWAL_POLICY.minimum;
 
@@ -2568,7 +2695,7 @@ gold:"#062B55",
 background:"#EAF4FF",
 promoFee:Number($("settingPromoFee").value),
 
-/* Paramètres de retrait actuels */
+/* Paramètres de retrait actuels. */
 withdrawFee:WITHDRAWAL_POLICY.feePercent,
 withdrawMin:WITHDRAWAL_POLICY.minimum,
 
@@ -2582,7 +2709,11 @@ const {error}=await db.from("power_station_public_settings")
 if(error)return message("settingsMessage","Erreur de publication Supabase : "+error.message,"error");
 localStorage.setItem("power_station_settings",JSON.stringify(settings));
 applySettings();
-message("settingsMessage","Paramètres publiés dans Supabase. Les règles de retrait sont : VIP1 actif, minimum 5 000 FC, frais 8 %, du lundi au samedi de 09h00 à 17h00, heure de Kinshasa. Dimanche fermé.","success");
+message(
+"settingsMessage",
+"Paramètres publiés. Retraits : VIP actif obligatoire, minimum 5 000 FC, un retrait par jour, tous les jours de 08h00 à 17h00, heure de Kinshasa, frais 8 %, délai prévu de 5 minutes à 12 heures.",
+"success"
+);
 }
 
 /* MODIFICATION DES PRODUITS VIP */
